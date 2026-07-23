@@ -63,6 +63,7 @@ import httpx
 # this must be run from backend/ (the cron entry below does exactly that).
 from main import (IngestError, get_db, init_db, load_models, run_ingest,
                   snapshot_index)
+from sources import BEACH_TZ
 
 # ─────────────────────────────────────────────────────────────────────────
 # CONFIG
@@ -93,6 +94,11 @@ USER_AGENT = "sargassum-beach-app/1.0 (beach conditions index; hourly poll)"
 # 02:00 run exits immediately instead of re-fetching the same dusk frame.
 DAYLIGHT_START_HOUR = 6
 DAYLIGHT_END_HOUR = 20
+
+
+def in_daylight_window(hour: int) -> bool:
+    """Is this EASTERN hour inside the polling window? Pure, so it's testable."""
+    return DAYLIGHT_START_HOUR <= hour < DAYLIGHT_END_HOUR
 
 # The manifests are 1.2-1.7 MB and grow forever, but the server supports range
 # requests. A 40 KB tail reliably spans several weekly directory markers, which
@@ -277,9 +283,15 @@ async def main(argv=None) -> int:
 
     targets = args.beaches or list(CAMS)
 
-    hour = datetime.now().hour
-    if not args.force and not (DAYLIGHT_START_HOUR <= hour < DAYLIGHT_END_HOUR):
-        print(f"[poll] {hour:02d}:xx is outside the "
+    # BEACH_TZ, not the machine's local time. `datetime.now()` is naive and
+    # resolves to whatever TZ the host is set to — which in a Docker container
+    # is UTC. That would slide the 06:00-20:00 window to 02:00-16:00 Eastern:
+    # polling all night when the cameras publish nothing, and stopping at
+    # mid-afternoon when they still are. The beaches are all in Eastern, so the
+    # window is only ever meaningful in Eastern.
+    hour = datetime.now(BEACH_TZ).hour
+    if not args.force and not in_daylight_window(hour):
+        print(f"[poll] {hour:02d}:xx Eastern is outside the "
               f"{DAYLIGHT_START_HOUR:02d}-{DAYLIGHT_END_HOUR:02d} daylight window "
               f"— cameras publish nothing overnight. Use --force to override.")
         return 0

@@ -20,6 +20,14 @@ import { mediaUrl } from '../api.js'
 
 const COUNTY_CAMS_URL = 'https://discover.pbc.gov/erm/pages/beach-cams.aspx'
 
+// Source pages for the two analysed cameras, for attribution.
+const CAM_SOURCE = {
+  'lake-worth':
+    'https://video-monitoring.com/beachcams/lakeworthinlet/slideshow.htm?station=North%20Shore',
+  boynton:
+    'https://video-monitoring.com/beachcams/boyntoninlet/slideshow.htm?station=North%20View',
+}
+
 function Toggle({ active, onClick, swatch, children, disabled }) {
   return (
     <button
@@ -123,6 +131,16 @@ export default function CamFeed({ beach }) {
       <p className="camfeed__caption">
         Model output, not ground truth. The crowd counter misses people near the horizon
         where there is no detail left to detect, so treat it as a density estimate.
+      </p>
+
+      {/* Attribution for the underlying photograph. The overlays are ours; the
+          frame beneath them is not. */}
+      <p className="camfeed__credit">
+        Camera image ©{' '}
+        <a href={CAM_SOURCE[beach.id] ?? 'https://video-monitoring.com'}
+           target="_blank" rel="noopener noreferrer">
+          video-monitoring.com
+        </a>
       </p>
     </div>
   )

@@ -1,0 +1,80 @@
+name: Deploy frontend to GitHub Pages
+
+# Builds frontend/ and publishes it to Pages on every push to main.
+#
+# The backend is NOT deployed here — it lives in a separate Hugging Face Space
+# (jerryluo457/beach-index-api), because Pages serves static files only and the
+# API needs ~900 MB of PyTorch.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:        # lets you redeploy without a code change
+
+# Pages needs these; the default GITHUB_TOKEN has neither.
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+# Never let two deploys race. `cancel-in-progress: false` so a queued deploy
+# finishes rather than leaving the site half-published.
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      # Gate the deploy on the checks. A broken build or a failing band-boundary
+      # test should never reach the public site.
+      - name: Lint
+        run: npm run lint
+
+      - name: Test
+        run: npm test
+
+      - name: Build
+        env:
+          # Points the built bundle at the Space. Set as a repository VARIABLE
+          # (Settings -> Secrets and variables -> Actions -> Variables), not a
+          # secret — it is a public URL and secrets are masked in logs, which
+          # makes build problems hard to debug.
+          VITE_API_BASE: ${{ vars.VITE_API_BASE }}
+        run: |
+          if [ -z "$VITE_API_BASE" ]; then
+            echo "::error::VITE_API_BASE repository variable is not set."
+            echo "The site would build but every request would 404 against GitHub Pages."
+            exit 1
+          fi
+          npm run build
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: frontend/dist
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

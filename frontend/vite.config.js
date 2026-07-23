@@ -6,6 +6,13 @@ import react from '@vitejs/plugin-react'
 // reverse proxy in production.
 export default defineConfig({
   plugins: [react()],
+
+  // GitHub Pages serves project sites from https://<user>.github.io/<repo>/,
+  // so every built asset URL needs that prefix. Without it the page loads and
+  // then 404s on its own JS and CSS.
+  // Only affects `vite build`; the dev server still serves from /.
+  base: '/beach_index_app/',
+
   server: {
     port: 5173,
     proxy: {

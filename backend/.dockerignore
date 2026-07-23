@@ -2,3 +2,16 @@
 __pycache__/
 *.pyc
 .env
+
+# Runtime state from local development. Without this, `docker build` bakes my
+# SQLite database and every locally-ingested cam frame into the published
+# image — stale readings that would appear on the public site until the first
+# poll overwrote them, plus needless image size.
+data/
+
+# Local scheduling only; the container runs the poller in-process via
+# RUN_POLLER=1 instead.
+com.sargassum.poller.plist
+
+# Tests don't need to ship in the runtime image.
+test_*.py

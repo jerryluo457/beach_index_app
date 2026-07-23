@@ -214,6 +214,39 @@ def test_stations():
           all(b.get("lat") and b.get("lon") for b in BEACHES.values()), True)
 
 
+def test_daylight_window_timezone():
+    """The polling window must be evaluated in Eastern, never the host's clock.
+
+    In Docker the host clock is UTC, so `datetime.now().hour` would shift the
+    06:00-20:00 window to 02:00-16:00 Eastern — polling all night when the
+    cameras publish nothing, and stopping mid-afternoon when they still do.
+    """
+    print("Poller daylight window")
+    import poller
+
+    check("06:00 Eastern is inside", poller.in_daylight_window(6), True)
+    check("19:00 Eastern is inside", poller.in_daylight_window(19), True)
+    check("20:00 Eastern is outside (end is exclusive)",
+          poller.in_daylight_window(20), False)
+    check("05:00 Eastern is outside", poller.in_daylight_window(5), False)
+    check("midnight is outside", poller.in_daylight_window(0), False)
+
+    # The bug itself: a UTC host reads a different hour than Eastern. During EDT
+    # the offset is 4 hours, so the two disagree for most of the day.
+    utc_hour = datetime.now(timezone.utc).hour
+    eastern_hour = datetime.now(BEACH_TZ).hour
+    check("UTC and Eastern really do differ (this is why the fix matters)",
+          utc_hour != eastern_hour, True)
+
+    # Worked example: 23:00 UTC is 19:00 EDT — a valid polling hour that the
+    # naive version would have skipped.
+    naive_utc_23 = 23
+    check("23:00 UTC would be rejected by a naive check",
+          poller.in_daylight_window(naive_utc_23), False)
+    check("...but 19:00 Eastern, the same instant, is a valid polling hour",
+          poller.in_daylight_window(19), True)
+
+
 def test_wind_and_srf():
     print("Wind parsing")
     check("'13 mph'", _parse_wind_mph("13 mph"), 13.0)
@@ -241,7 +274,8 @@ def test_wind_and_srf():
 
 if __name__ == "__main__":
     for t in (test_uv, test_falsy_zero_trap, test_tides, test_current_period,
-              test_stations, test_wind_and_srf):
+              test_stations, test_daylight_window_timezone,
+              test_wind_and_srf):
         t()
         print()
     if FAILURES:

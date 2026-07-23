@@ -301,7 +301,7 @@ export default function BeachDetail() {
 
       <footer className="footer">
         <span>Station {beach.id} · {beach.lat.toFixed(4)}, {beach.lon.toFixed(4)}</span>
-        <Link to="/upload">Ingest console</Link>
+        <span>Model output · not a safety authority</span>
       </footer>
     </div>
   )

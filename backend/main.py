@@ -30,8 +30,10 @@ of the two signals wrong, so the index is ASSEMBLED at request time from
 stored ML output + live weather.
 """
 
+import hmac
 import io
 import json
+import os
 import sqlite3
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
@@ -40,7 +42,7 @@ from typing import Optional
 
 import cv2
 import numpy as np
-from fastapi import FastAPI, HTTPException, UploadFile, File
+from fastapi import Depends, FastAPI, Header, HTTPException, UploadFile, File
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
@@ -91,6 +93,47 @@ DEFAULT_RIP_RISK = "moderate"
 # requirement rather than a speed knob. Changing it invalidates comparisons
 # against readings already in the database.
 INGEST_WIDTH = 1200
+
+# ─────────────────────────────────────────────────────────────────────────
+# INGEST AUTH
+# ─────────────────────────────────────────────────────────────────────────
+# /ingest is the only write endpoint, and it is expensive: each call runs the
+# U-Net plus a SAHI-sliced YOLO pass, several seconds of CPU. Unauthenticated
+# and public, that is two separate problems — anyone could fabricate sargassum
+# and crowd readings for any beach, and a handful of concurrent requests would
+# pin a free-tier container.
+#
+# FAIL CLOSED. If INGEST_TOKEN is unset, ingest is REFUSED rather than allowed.
+# The opposite default is the classic deployment accident: you forget to set the
+# secret in the host's config and silently ship an open endpoint.
+#
+# ALLOW_UNAUTH_INGEST=1 is the explicit escape hatch for local development, so a
+# bare checkout still works without setting anything up.
+INGEST_TOKEN = os.getenv("INGEST_TOKEN", "")
+ALLOW_UNAUTH_INGEST = os.getenv("ALLOW_UNAUTH_INGEST", "") == "1"
+
+
+def require_ingest_token(x_ingest_token: Optional[str] = Header(default=None)):
+    """FastAPI dependency guarding /ingest. Raises 401 unless the header matches.
+
+    hmac.compare_digest, not `==`: a plain string comparison short-circuits on
+    the first differing byte, which leaks the token's prefix through response
+    timing. The constant-time compare costs nothing here and removes the class
+    of attack entirely.
+    """
+    if not INGEST_TOKEN:
+        if ALLOW_UNAUTH_INGEST:
+            return
+        raise HTTPException(
+            status_code=503,
+            detail="Ingest is disabled: the server has no INGEST_TOKEN configured.",
+        )
+
+    if not x_ingest_token or not hmac.compare_digest(x_ingest_token, INGEST_TOKEN):
+        raise HTTPException(
+            status_code=401,
+            detail="Invalid or missing X-Ingest-Token.",
+        )
 
 
 # ─────────────────────────────────────────────────────────────────────────
@@ -153,6 +196,44 @@ def load_models():
     return ml
 
 
+async def _hourly_poller():
+    """Run poller.main() once an hour, forever.
+
+    WHY THIS LIVES IN-PROCESS. Locally the poller is a launchd job, which cannot
+    follow the app into a container. Hugging Face Spaces runs one process and
+    offers no cron, so the scheduler has to be part of the app.
+
+    SAFE ONLY BECAUSE THE DOCKERFILE PINS --workers 1. With two workers each
+    would own a copy of this loop and ingest the same frame twice an hour —
+    the exact duplication that made the poller a standalone script originally.
+    Read the comment in the Dockerfile before changing the worker count.
+
+    The import is deferred to call time because poller.py imports FROM main.py;
+    importing it at module scope would be circular.
+    """
+    import asyncio
+
+    # Let the server finish booting and the models load before the first run,
+    # so a cold start serves requests rather than blocking on inference.
+    await asyncio.sleep(60)
+
+    while True:
+        try:
+            import poller
+            await poller.main([])          # honours its own daylight window
+        except asyncio.CancelledError:
+            raise                          # shutdown — propagate, don't swallow
+        except Exception as e:
+            # One bad hour must not kill the scheduler for the container's life.
+            print(f"[scheduler] poll failed: {type(e).__name__}: {e}")
+
+        # Align to the top of the next hour rather than drifting by however long
+        # inference took.
+        now = datetime.now(timezone.utc)
+        secs = 3600 - (now.minute * 60 + now.second)
+        await asyncio.sleep(max(60, secs))
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     # ---- STARTUP ----
@@ -162,9 +243,19 @@ async def lifespan(app: FastAPI):
 
     load_models()
 
+    # Opt-in: local development uses the launchd job, so this stays off unless
+    # the deployment explicitly asks for it (the Space sets RUN_POLLER=1).
+    poll_task = None
+    if os.getenv("RUN_POLLER", "") == "1":
+        import asyncio
+        poll_task = asyncio.create_task(_hourly_poller())
+        print("[startup] in-process hourly poller started")
+
     yield   # ← server runs here, handling requests
 
     # ---- SHUTDOWN ----
+    if poll_task is not None:
+        poll_task.cancel()
     ml.clear()
     print("[shutdown] models released")
 
@@ -185,13 +276,23 @@ app = FastAPI(title="Sargassum Beach API", lifespan=lifespan)
 # MOCK = false in api.js.
 #
 # Origins are listed explicitly rather than "*" — a habit worth keeping.
+#
+# Env-driven so the deployed origin isn't baked into the source: the Hugging
+# Face Space sets ALLOWED_ORIGINS=https://jerryluo457.github.io, while a bare
+# checkout still works against the Vite dev server with no configuration.
+ALLOWED_ORIGINS = [
+    o.strip() for o in os.getenv(
+        "ALLOWED_ORIGINS",
+        "http://localhost:5173,http://127.0.0.1:5173",
+    ).split(",") if o.strip()
+]
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[
-        "http://localhost:5173",     # Vite dev server
-        # TODO: add the deployed frontend URL (Vercel) when you ship
-    ],
+    allow_origins=ALLOWED_ORIGINS,
     allow_methods=["*"],
+    # X-Ingest-Token is a custom header, so it must be allowed explicitly or the
+    # browser's preflight will reject the upload before it is ever sent.
     allow_headers=["*"],
 )
 
@@ -790,9 +891,14 @@ async def snapshot_index(beach_id: str, reading_id: int) -> Optional[float]:
         return None
 
 
-@app.post("/ingest/{beach_id}", response_model=IngestResult)
+@app.post("/ingest/{beach_id}", response_model=IngestResult,
+          dependencies=[Depends(require_ingest_token)])
 async def ingest(beach_id: str, file: UploadFile = File(...)):
     """Upload a beach cam frame -> run all three models -> store results.
+
+    GUARDED by require_ingest_token — see that function for why. The in-process
+    poller calls run_ingest() directly and never touches this endpoint, so it
+    needs no token.
 
     A THIN WRAPPER over run_ingest(). This function owns only the HTTP concerns
     — routing, reading the upload, mapping errors to status codes. All the

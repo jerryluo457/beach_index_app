@@ -1,5 +1,4 @@
-import { useEffect, useState } from 'react'
-import { Link } from 'react-router-dom'
+import { useCallback, useEffect, useState } from 'react'
 import BeachCard from '../components/BeachCard.jsx'
 import BeachMap from '../components/BeachMap.jsx'
 import { fetchBeaches, MOCK } from '../api.js'
@@ -35,8 +34,12 @@ export default function Home() {
   const [error, setError] = useState(null)
   const [activeId, setActiveId] = useState(null)
 
-  useEffect(() => {
+  // Extracted from the effect so the error state's Retry button can call it
+  // again — waking a sleeping backend usually just needs a second attempt.
+  const load = useCallback(() => {
     let cancelled = false
+    setStatus('loading')
+    setError(null)
     fetchBeaches()
       .then((data) => {
         if (cancelled) return
@@ -52,6 +55,8 @@ export default function Home() {
       cancelled = true
     }
   }, [])
+
+  useEffect(() => load(), [load])
 
   const lastUpdated = beaches
     .map((b) => b.updated_at)
@@ -99,8 +104,23 @@ export default function Home() {
         </div>
       )}
 
+      {/*
+        The backend is a free Hugging Face Space that sleeps when idle and takes
+        roughly a minute to wake and load ~900 MB of models. A bare error here
+        reads as "this site is broken" when the true state is "it's starting".
+        Say so, and offer the retry rather than making people guess.
+      */}
       {status === 'error' && (
-        <p className="state state--error">Couldn’t load conditions — {error}</p>
+        <div className="state state--error">
+          <p>Couldn’t reach the conditions service — {error}</p>
+          <p className="state__hint">
+            The backend sleeps when idle and takes about a minute to wake up. If this
+            is the first visit in a while, give it a moment and try again.
+          </p>
+          <button type="button" className="state__retry" onClick={() => load()}>
+            Retry
+          </button>
+        </div>
       )}
 
       {status === 'ready' && (
@@ -123,7 +143,10 @@ export default function Home() {
 
       <footer className="footer">
         <span>Sargassum U-Net · SAHI crowd count · NWS &amp; NOAA feeds</span>
-        <Link to="/upload">Ingest console</Link>
+        {/* The /upload route still resolves for anyone who knows the URL, but
+            it is deliberately not advertised: it is an admin tool, and linking
+            it invites strangers to probe the one write endpoint. */}
+        <span>Updated hourly during daylight</span>
       </footer>
     </div>
   )

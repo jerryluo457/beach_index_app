@@ -217,7 +217,7 @@ export async function fetchHistory(beachId, limit = 30) {
  * synchronously, so it is slow by design (10–15s is normal). Callers must show
  * a loading state; do not add a timeout short enough to kill a real inference.
  */
-export async function ingestBeach(beachId, file) {
+export async function ingestBeach(beachId, file, token) {
   if (MOCK) {
     await delay(2600)
     const supported = SARGASSUM_SUPPORTED.includes(beachId)
@@ -233,5 +233,22 @@ export async function ingestBeach(beachId, file) {
 
   const form = new FormData()
   form.append('file', file)
-  return request(`/ingest/${beachId}`, { method: 'POST', body: form })
+  // The server compares this against its INGEST_TOKEN env var. Without it the
+  // endpoint returns 401 — see require_ingest_token in backend/main.py.
+  return request(`/ingest/${beachId}`, {
+    method: 'POST',
+    body: form,
+    headers: token ? { 'X-Ingest-Token': token } : {},
+  })
 }
+
+/**
+ * The ingest token, remembered in localStorage so it is typed once.
+ *
+ * localStorage is appropriate here specifically because /upload is an admin
+ * page on your own machine, not a visitor-facing feature — this is not a
+ * session credential for other people's accounts.
+ */
+const TOKEN_KEY = 'beach-index-ingest-token'
+export const loadToken = () => window.localStorage.getItem(TOKEN_KEY) ?? ''
+export const saveToken = (t) => window.localStorage.setItem(TOKEN_KEY, t)

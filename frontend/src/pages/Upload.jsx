@@ -1,6 +1,12 @@
 import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { BEACH_OPTIONS, SARGASSUM_SUPPORTED, ingestBeach } from '../api.js'
+import {
+  BEACH_OPTIONS,
+  SARGASSUM_SUPPORTED,
+  ingestBeach,
+  loadToken,
+  saveToken,
+} from '../api.js'
 
 /**
  * Upload — /upload. Private admin page for submitting a morning cam frame.
@@ -25,6 +31,8 @@ export default function Upload() {
   const [busy, setBusy] = useState(false)
   const [result, setResult] = useState(null)
   const [error, setError] = useState(null)
+  // Remembered across visits so the long random token is typed once.
+  const [token, setToken] = useState(loadToken)
   const fileInput = useRef(null)
 
   // Object URLs are a real allocation — revoke the previous one whenever the
@@ -39,7 +47,7 @@ export default function Upload() {
     return () => URL.revokeObjectURL(url)
   }, [file])
 
-  const canSubmit = Boolean(beachId) && Boolean(file) && !busy
+  const canSubmit = Boolean(beachId) && Boolean(file) && Boolean(token) && !busy
 
   async function handleSubmit(event) {
     event.preventDefault()
@@ -50,7 +58,8 @@ export default function Upload() {
     setError(null)
 
     try {
-      const data = await ingestBeach(beachId, file)
+      const data = await ingestBeach(beachId, file, token)
+      saveToken(token)   // only persist a token that actually worked
       setResult(data)
     } catch (err) {
       setError(err.message || 'Request failed')
@@ -73,6 +82,27 @@ export default function Upload() {
       </header>
 
       <form className="panel" onSubmit={handleSubmit}>
+        <div className="field">
+          <label className="field__label" htmlFor="token">
+            Ingest token
+          </label>
+          <input
+            id="token"
+            className="control"
+            type="password"
+            value={token}
+            disabled={busy}
+            autoComplete="off"
+            spellCheck="false"
+            placeholder="paste your INGEST_TOKEN"
+            onChange={(e) => setToken(e.target.value)}
+          />
+          <p className="field__hint">
+            Saved in this browser after a successful upload. The server rejects
+            anything else with a 401.
+          </p>
+        </div>
+
         <div className="field">
           <label className="field__label" htmlFor="beach">
             Beach
